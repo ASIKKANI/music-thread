@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Musical Threads</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    body {
+      overflow: hidden;
+      background: #0a0a0a;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+    }
+    .hint {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      color: rgba(255,255,255,0.4);
+      font-size: 14px;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      pointer-events: none;
+      transition: opacity 1s ease;
+    }
+    .hint.hidden {
+      opacity: 0;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+  <div class="hint" id="hint">drag to cut</div>
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const hint = document.getElementById('hint');
+    
+    let width, height;
+    let threads = [];
+    let isCutting = false;
+    let lastPos = null;
+    let audioCtx = null;
+    
+    const PENTATONIC = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99, 880.00];
+    
+    function resize() {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+      generateThreads();
+    }
+    
+    function generateThreads() {
+      threads = [];
+      const count = 15 + Math.floor(Math.random() * 10);
+      
+      for (let i = 0; i < count; i++) {
+        const edge1 = Math.floor(Math.random() * 4);
+        let edge2 = Math.floor(Math.random() * 4);
+        while (edge2 === edge1) edge2 = Math.floor(Math.random() * 4);
+        
+        const p1 = getRandomPointOnEdge(edge1);
+        const p2 = getRandomPointOnEdge(edge2);
+        
+        threads.push({
+          x1: p1.x, y1: p1.y,
+          x2: p2.x, y2: p2.y,
+          freq: PENTATONIC[Math.floor(Math.random() * PENTATONIC.length)],
+          cut: false,
+          cutX: 0, cutY: 0,
+          v1: {x: 0, y: 0},
+          v2: {x: 0, y: 0},
+          alpha: 1,
+          segment1: null,
+          segment2: null
+        });
+      }
+    }
+    
+    function getRandomPointOnEdge(edge) {
+      const padding = 20;
+      switch(edge) {
+        case 0: return { x: padding + Math.random() * (width - padding * 2), y: 0 };
+        case 1: return { x: width, y: padding + Math.random() * (height - padding * 2) };
+        case 2: return { x: padding + Math.random() * (width - padding * 2), y: height };
+        case 3: return { x: 0, y: padding + Math.random() * (height - padding * 2) };
+      }
+    }
+    
+    function initAudio() {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+    }
+    
+    function playNote(freq) {
+      if (!audioCtx) return;
+      
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+      
+      gain.gain.setValueAtTime(0, audioCtx.currentTime);
+      gain.gain.linearRampToValueAtTime(0.3, audioCtx.currentTime + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.5);
+      
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      
+      osc.start(audioCtx.currentTime);
+      osc.stop(audioCtx.currentTime + 0.5);
+    }
+    
+    function lineIntersect(x1, y1, x2, y2, x3, y3, x4, y4) {
+      const denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
+      if (Math.abs(denom) < 0.0001) return null;
+      
+      const t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denom;
+      const u = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / denom;
+      
+      if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+        return {
+          x: x1 + t * (x2 - x1),
+          y: y1 + t * (y2 - y1),
+          t: t
+        };
+      }
+      return null;
+    }
+    
+    function cutThread(thread, cx, cy) {
+      const hit = lineIntersect(thread.x1, thread.y1, thread.x2, thread.y2, cx, cy, cx + 0.1, cy + 0.1);
+      
+      if (hit && !thread.cut) {
+        thread.cut = true;
+        thread.cutX = hit.x;
+        thread.cutY = hit.y;
+        
+        const t = hit.t;
+        thread.segment1 = {
+          x1: thread.x1, y1: thread.y1,
+          x2: hit.x, y2: hit.y,
+          vx: (Math.random() - 0.5) * 3,
+          vy: -Math.random() * 2
+        };
+        thread.segment2 = {
+          x1: hit.x, y1: hit.y,
+          x2: thread.x2, y2: thread.y2,
+          vx: (Math.random() - 0.5) * 3,
+          vy: -Math.random() * 2
+        };
+        
+        playNote(thread.freq);
+        return true;
+      }
+      return false;
+    }
+    
+    function handleMove(x, y) {
+      if (!isCutting || !lastPos) return;
+      
+      for (const thread of threads) {
+        if (!thread.cut) {
+          const hit = lineIntersect(
+            lastPos.x, lastPos.y, x, y,
+            thread.x1, thread.y1, thread.x2, thread.y2
+          );
+          if (hit) {
+            cutThread(thread, hit.x, hit.y);
+          }
+        }
+      }
+      
+      lastPos = { x, y };
+    }
+    
+    function draw() {
+      ctx.fillStyle = '#0a0a0a';
+      ctx.fillRect(0, 0, width, height);
+      
+      ctx.shadowColor = 'rgba(255,255,255,0.5)';
+      ctx.shadowBlur = 8;
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = 'round';
+      
+      for (const thread of threads) {
+        if (thread.cut) {
+          ctx.globalAlpha = thread.alpha;
+          
+          if (thread.segment1) {
+            ctx.beginPath();
+            ctx.moveTo(thread.segment1.x1, thread.segment1.y1);
+            ctx.lineTo(thread.segment1.x2, thread.segment1.y2);
+            ctx.stroke();
+          }
+          
+          if (thread.segment2) {
+            ctx.beginPath();
+            ctx.moveTo(thread.segment2.x1, thread.segment2.y1);
+            ctx.lineTo(thread.segment2.x2, thread.segment2.y2);
+            ctx.stroke();
+          }
+          
+          thread.segment1.vy += 0.15;
+          thread.segment2.vy += 0.15;
+          
+          if (thread.segment1) {
+            thread.segment1.x1 += thread.segment1.vx;
+            thread.segment1.y1 += thread.segment1.vy;
+            thread.segment1.x2 += thread.segment1.vx;
+            thread.segment1.y2 += thread.segment1.vy;
+          }
+          
+          if (thread.segment2) {
+            thread.segment2.x1 += thread.segment2.vx;
+            thread.segment2.y1 += thread.segment2.vy;
+            thread.segment2.x2 += thread.segment2.vx;
+            thread.segment2.y2 += thread.segment2.vy;
+          }
+          
+          thread.alpha -= 0.008;
+        } else {
+          ctx.globalAlpha = 0.8;
+          ctx.beginPath();
+          ctx.moveTo(thread.x1, thread.y1);
+          ctx.lineTo(thread.x2, thread.y2);
+          ctx.stroke();
+        }
+      }
+      
+      ctx.globalAlpha = 1;
+      ctx.shadowBlur = 0;
+      
+      requestAnimationFrame(draw);
+    }
+    
+    canvas.addEventListener('mousedown', (e) => {
+      initAudio();
+      isCutting = true;
+      lastPos = { x: e.clientX, y: e.clientY };
+      hint.classList.add('hidden');
+    });
+    
+    canvas.addEventListener('mousemove', (e) => {
+      handleMove(e.clientX, e.clientY);
+    });
+    
+    canvas.addEventListener('mouseup', () => {
+      isCutting = false;
+      lastPos = null;
+    });
+    
+    canvas.addEventListener('mouseleave', () => {
+      isCutting = false;
+      lastPos = null;
+    });
+    
+    canvas.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      initAudio();
+      isCutting = true;
+      const touch = e.touches[0];
+      lastPos = { x: touch.clientX, y: touch.clientY };
+      hint.classList.add('hidden');
+    });
+    
+    canvas.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      const touch = e.touches[0];
+      handleMove(touch.clientX, touch.clientY);
+    });
+    
+    canvas.addEventListener('touchend', () => {
+      isCutting = false;
+      lastPos = null;
+    });
+    
+    window.addEventListener('resize', resize);
+    
+    resize();
+    draw();
+  </script>
+</body>
+</html>
